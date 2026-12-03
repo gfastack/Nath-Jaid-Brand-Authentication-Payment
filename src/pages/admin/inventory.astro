@@ -1,0 +1,159 @@
+---
+// Admin inventory: live products from src/data/ joined with their stock rows. Missing rows are
+// highlighted and created on first save. Every change is written to the stock ledger.
+import '../../styles/admin.css';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import AdminNav from '../../components/AdminNav.astro';
+import Button from '../../components/Button.astro';
+import { liveProducts } from '../../data/catalog';
+import { field, readForm } from '../../lib/server/forms';
+
+export const prerender = false;
+
+const supabase = Astro.locals.supabase!;
+let message = '';
+let formError = '';
+let errorSlug = '';
+
+const toInt = (value: string) => (/^\d{1,6}$/.test(value) ? Number(value) : NaN);
+
+const form = await readForm(Astro.request);
+if (form) {
+  const intent = field(form, 'intent');
+  const slug = field(form, 'slug', 80);
+  const product = liveProducts.find((p) => p.slug === slug);
+  errorSlug = slug;
+
+  if (!product) formError = 'Choose a live product.';
+  else if (intent === 'set') {
+    const onHand = toInt(field(form, 'on_hand', 6));
+    const threshold = toInt(field(form, 'low_stock_threshold', 6));
+    if (Number.isNaN(onHand) || Number.isNaN(threshold)) formError = 'Use whole numbers of 0 or more.';
+    else {
+      const { error } = await supabase.rpc('admin_set_stock', { p_slug: slug, p_on_hand: onHand, p_low_stock_threshold: threshold });
+      if (error) formError = error.message;
+      else message = `Saved stock for ${product.name}.`;
+    }
+  } else if (intent === 'restock') {
+    const quantity = toInt(field(form, 'quantity', 6));
+    if (Number.isNaN(quantity) || quantity < 1) formError = 'Restock at least one candle.';
+    else {
+      const { error } = await supabase.rpc('admin_restock', { p_slug: slug, p_quantity: quantity });
+      if (error) formError = error.message;
+      else message = `Added ${quantity} ${product.name} to stock.`;
+    }
+  }
+}
+
+const [{ data: rows }, { data: movements }] = await Promise.all([
+  supabase.from('inventory').select('*'),
+  supabase.from('inventory_movements').select('product_slug, delta, reason, created_at').order('created_at', { ascending: false }).limit(25),
+]);
+
+const stock = liveProducts.map((product) => {
+  const row = rows?.find((r) => r.product_slug === product.slug);
+  const available = row ? row.on_hand - row.reserved : 0;
+  const state = !row ? 'missing' : available <= 0 ? 'Sold out' : available <= row.low_stock_threshold ? 'Low' : 'In stock';
+  return { product, row, available, state };
+});
+const missing = stock.filter((s) => !s.row).length;
+const nameOf = (slug: string) => liveProducts.find((p) => p.slug === slug)?.name ?? slug;
+const dateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+---
+
+<BaseLayout title="Inventory · Admin" description="NATH & JAID stock." noindex newsletter={false}>
+  <section class="admin">
+    <div class="container">
+      <AdminNav />
+      <h1>Inventory</h1>
+
+      {message && <p class="notice" role="status">{message}</p>}
+      {formError && <p class="notice notice--error" role="alert">{nameOf(errorSlug)}: {formError}</p>}
+      {
+        missing > 0 && (
+          <p class="notice notice--error">
+            {missing} live {missing === 1 ? 'candle has' : 'candles have'} no stock row yet and can't be bought. Save its stock below to create one.
+          </p>
+        )
+      }
+
+      <ul class="admin-grid stock-list">
+        {
+          stock.map(({ product, row, available, state }) => (
+            <li class="admin-panel stock-item">
+              <div class="stock-head">
+                <h2>{product.name}</h2>
+                {row ? (
+                  <p class="muted">
+                    {state} · {row.on_hand} on hand · {row.reserved} reserved in open checkouts · {Math.max(available, 0)} available
+                  </p>
+                ) : (
+                  <p><span class="flag">No stock row</span></p>
+                )}
+              </div>
+
+              <form method="post" class="admin-inline">
+                <input type="hidden" name="intent" value="set" />
+                <input type="hidden" name="slug" value={product.slug} />
+                <div class="field">
+                  <label for={`on-hand-${product.slug}`}>On hand</label>
+                  <input id={`on-hand-${product.slug}`} name="on_hand" type="number" min="0" step="1" required class="input" value={row?.on_hand ?? 0} inputmode="numeric" />
+                </div>
+                <div class="field">
+                  <label for={`threshold-${product.slug}`}>“Only a few left” at</label>
+                  <input id={`threshold-${product.slug}`} name="low_stock_threshold" type="number" min="0" step="1" required class="input" value={row?.low_stock_threshold ?? 5} inputmode="numeric" />
+                </div>
+                <Button type="submit">Save</Button>
+              </form>
+
+              {row && (
+                <form method="post" class="admin-inline">
+                  <input type="hidden" name="intent" value="restock" />
+                  <input type="hidden" name="slug" value={product.slug} />
+                  <div class="field">
+                    <label for={`restock-${product.slug}`}>Restock</label>
+                    <input id={`restock-${product.slug}`} name="quantity" type="number" min="1" step="1" required class="input" inputmode="numeric" />
+                  </div>
+                  <Button type="submit" class="btn--quiet">Add to stock</Button>
+                </form>
+              )}
+            </li>
+          ))
+        }
+      </ul>
+
+      <section class="admin-table-wrap">
+        <h2>Recent stock changes</h2>
+        <table class="data-table">
+          <thead><tr><th>When</th><th>Candle</th><th>Reason</th><th class="num">Change</th></tr></thead>
+          <tbody>
+            {
+              (movements ?? []).map((m) => (
+                <tr>
+                  <td>{dateFormat.format(new Date(m.created_at))}</td>
+                  <td>{nameOf(m.product_slug)}</td>
+                  <td>{m.reason}</td>
+                  <td class="num">{m.delta > 0 ? `+${m.delta}` : m.delta}</td>
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </section>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .stock-list {
+    padding: 0;
+    list-style: none;
+  }
+
+  .stock-item {
+    display: grid;
+    gap: 1.25rem;
+  }
+
+  .stock-head h2 { margin-bottom: 0.25rem; }
+</style>

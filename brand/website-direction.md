@@ -55,8 +55,16 @@ Avoid:
 | Product | `/products/<slug>` | One template for every candle |
 | Our Story | `/about` | Brand belief, mission, promise, seasonal approach |
 | Contact | `/contact` | Simple contact form |
-| Bag | `/bag` | Local bag on the visitor's device; no checkout |
+| Bag | `/bag` | Local bag on the visitor's device, with shipping and the Checkout button |
+| Checkout confirmation | `/checkout/success` | Order number, items, and total after payment |
+| Checkout unavailable | `/checkout/unavailable` | Shown while online checkout is not connected |
+| Sign in, create account, reset password | `/account/sign-in`, `/account/sign-up`, `/account/reset-password`, `/account/update-password` | Account access; never required to buy |
+| Account | `/account` | Profile, recent orders, sign-out, account-closing request |
+| Order detail | `/account/orders/<number>` | Items, totals, address, status, and tracking |
+| Policies | `/policies/shipping`, `/policies/returns`, `/policies/privacy`, `/policies/terms` | Policy text from [`policies/`](./policies/) |
 | Not found | 404 | Short message and a link to the collection |
+
+Account, checkout, and admin pages are `noindex`. The admin area (`/admin`) is private and never linked from the storefront.
 
 Product slugs come from the product file: `pumpkin-chai`, `apple-cider-hearth`, `vanilla-amber`, `cedar-and-fig`.
 
@@ -83,8 +91,10 @@ Episode 1 navigation stays small, in this order:
 
 Do not add Search in the MVP. Introduce category menus only when those categories exist.
 
-- **Desktop (≥ 960px):** logo left, links centered, Bag right. The current page gets a thin Warm Gold underline.
-- **Mobile:** menu button left, logo centered, Bag icon right. The menu opens as a panel below the header with large serif links; Escape and link selection close it.
+- **Desktop (≥ 960px):** logo left, links centered, Account and Bag right (Account first). The current page gets a thin Warm Gold underline.
+- **Mobile:** menu button left, logo centered, Account icon and Bag icon right. The menu opens as a panel below the header with large serif links; Escape and link selection close it.
+
+**Account link.** Signed out, it reads “Sign in” and goes to `/account/sign-in`. Signed in, it shows the customer's first name with a small ▾ and opens a panel with “Signed in as [email]”, “Your account”, and “Sign out”. On mobile the account icon opens the same panel, and the menu gains “Sign out”. Escape, an outside click, or tabbing away closes the panel.
 
 ### Newsletter Band
 
@@ -99,8 +109,8 @@ Do not add Search in the MVP. Introduce category menus only when those categorie
 - **Shop:** The Fall Collection and each of the four candles.
 - **NATH & JAID:** Our Story, Contact, the customer email as a `mailto:` link, Bag.
 - **Follow:** Instagram, TikTok, Pinterest, YouTube. Until official handles exist, link each to the platform homepage and open it in a new tab.
+- **Help:** Your account, Shipping, Returns & refunds, Privacy, Terms.
 - Copyright line: “© [year] NATH & JAID. Seasonal candles & home fragrance.”
-- Do not show policy links until those pages exist.
 
 ## Homepage Structure
 
@@ -180,7 +190,34 @@ Heading “We'd love to hear from you.” and the line “Questions about a scen
 
 ## Bag
 
-The bag is stored only in the visitor's browser. It shows each candle with its image, name, notes, quantity controls (up to 10), a remove control, the line price, and a subtotal. There is a note that online checkout is not available yet, and a disabled “Checkout coming soon” button. When the bag is empty, show “Your bag is empty — for now.” and a link to the collection.
+The bag is stored only in the visitor's browser. It shows each candle with its image, name, notes, quantity controls (up to 10), a remove control, the line price, and a summary with the subtotal, shipping (“Complimentary” at the threshold, otherwise the flat rate), and the estimated total. Beneath it: “Sales tax is added at checkout.”, a full-width “Checkout” button, and the line “Checking out as a guest is always welcome.” with a “Sign in” link for visitors who are signed out. When the bag is empty, show “Your bag is empty — for now.” and a link to the collection.
+
+A sold-out candle in the bag is marked “Sold out — remove it to check out.” If checkout finds less stock than the bag holds, it names the candle and how many are left, and lets the visitor update the bag; it never changes quantities on its own. Returning from a cancelled checkout shows “Your bag is just as you left it.”
+
+## Stock States
+
+Stock appears only when it matters, as quiet text rather than badges:
+
+- **Sold out:** the product card shows “Sold out” under the price; the product page button reads “Sold out” and is disabled.
+- **Low stock:** “Only a few left” under the price on cards and above the button on the product page. Never show exact counts.
+
+## Checkout
+
+Checkout uses Stripe's hosted page. The bag button sends the visitor there; the bag stays the cart.
+
+**Confirmation (`/checkout/success`):** eyebrow “Order [number]”, H1 “Thank you — your candles are reserved.”, the items, totals, and shipping address, and the status (“Confirming your payment…” until it is confirmed). Guests see “Create an account to follow this order” with a link to sign-up. The confirmation clears the bag.
+
+**Unavailable (`/checkout/unavailable`):** H1 “Checkout is resting for now.” with the customer email for orders and a link back to the bag.
+
+## Account Pages
+
+Account pages use the global layout with a narrow centered column (about 28rem for forms, the container width for orders).
+
+- **Sign in:** H1 “Welcome back.”, email and password, “Sign in” button, then a divider and “Email me a sign-in link” (magic link). Links: “Forgot your password?” and “New here? Create an account.”
+- **Create account:** H1 “Create your account.”, name, email, password (at least 8 characters), and “Create account”. Afterwards: “Check your email to confirm your account.”
+- **Reset and update password:** “Reset your password.” and “Choose a new password.”
+- **Account (`/account`):** H1 “Hello, [first name].”, recent orders as a simple list (number, date, status, total, link), profile (name, editable; email), “Sign out”, and at the bottom a quiet “Close my account” request.
+- **Order detail:** order number as H1, status with its line from [`voice.md`](./voice.md#order-and-account-copy), carrier and tracking once fulfilled, items, totals, and shipping address.
 
 ## Visual System
 
@@ -266,8 +303,8 @@ Do not invent claims about sustainability, testing, ingredient safety, sourcing,
 
 - Connect the newsletter and contact forms to a provider (they currently confirm on the page only).
 - Replace the social placeholder links with the official profiles.
-- Add policy pages (shipping, returns, privacy, terms), then link them in the footer.
-- Checkout remains out of scope for the MVP.
+- Confirm the draft policy text in [`policies/`](./policies/), the processing time, and the card statement descriptor (each is marked in its own file until confirmed).
+- Configure custom SMTP for account emails, sending from info@nathjaid.com.
 
 ## Final Test
 

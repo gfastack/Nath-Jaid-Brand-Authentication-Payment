@@ -1,0 +1,79 @@
+---
+// One of the customer's orders: status, tracking, items, totals, and address.
+// Row Level Security returns nothing for someone else's order, which shows as not found.
+import BaseLayout from '../../../layouts/BaseLayout.astro';
+import OrderSummary from '../../../components/OrderSummary.astro';
+import StatusPill from '../../../components/StatusPill.astro';
+import { orderStatusCopy } from '../../../data/order-status';
+
+export const prerender = false;
+
+const supabase = Astro.locals.supabase!;
+const number = (Astro.params.number ?? '').toUpperCase();
+const valid = /^NJ-\d{6,}$/.test(number);
+
+const { data: order } = valid
+  ? await supabase
+      .from('orders')
+      .select('id, number, status, created_at, subtotal_cents, shipping_cents, tax_cents, total_cents, amount_refunded_cents, shipping_address, carrier, tracking_number, fulfilled_at')
+      .eq('number', number)
+      .neq('status', 'expired')
+      .maybeSingle()
+  : { data: null };
+
+const { data: items } = order
+  ? await supabase.from('order_items').select('name, quantity, unit_price_cents').eq('order_id', order.id).order('id')
+  : { data: null };
+
+if (!order) Astro.response.status = 404;
+const dateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'long' });
+---
+
+<BaseLayout title={order ? `Order ${order.number}` : 'Order not found'} description="Your NATH & JAID order." noindex>
+  <section class="section page">
+    <div class="container order">
+      <a class="inline-link back" href="/account">← Your account</a>
+      {
+        order ? (
+          <>
+            <header class="page-header">
+              <p class="eyebrow">Placed {dateFormat.format(new Date(order.created_at))}</p>
+              <h1>{order.number}</h1>
+              <p><StatusPill status={order.status} /></p>
+              <p class="muted">{orderStatusCopy[order.status].line}</p>
+              {(order.carrier || order.tracking_number) && (
+                <p class="tracking">
+                  {order.carrier && <span>{order.carrier}</span>}
+                  {order.tracking_number && <span>Tracking number: <strong>{order.tracking_number}</strong></span>}
+                </p>
+              )}
+            </header>
+            <OrderSummary order={order} items={items ?? []} />
+          </>
+        ) : (
+          <header class="page-header">
+            <h1>We couldn't find that order.</h1>
+            <p class="muted">It may belong to another account. Your orders are listed in your account.</p>
+          </header>
+        )
+      }
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .order {
+    display: grid;
+    gap: 2rem;
+    max-width: 44rem;
+  }
+
+  .back { font-size: var(--fs-small); }
+
+  .tracking {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.5rem;
+    font-size: var(--fs-small);
+  }
+</style>

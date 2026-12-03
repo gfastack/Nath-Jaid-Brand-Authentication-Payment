@@ -1,0 +1,89 @@
+---
+// Items, totals, and shipping address for one order. Used on the confirmation, account, and admin pages.
+import { formatCents } from '../lib/commerce';
+import type { Tables } from '../lib/server/database.types';
+
+interface Props {
+  order: Pick<Tables<'orders'>, 'subtotal_cents' | 'shipping_cents' | 'tax_cents' | 'total_cents' | 'shipping_address' | 'amount_refunded_cents'>;
+  items: Pick<Tables<'order_items'>, 'name' | 'quantity' | 'unit_price_cents'>[];
+  headingLevel?: 'h2' | 'h3';
+}
+
+const { order, items, headingLevel: Heading = 'h2' } = Astro.props;
+
+type Address = { name?: string; line1?: string; line2?: string | null; city?: string; state?: string; postal_code?: string; country?: string };
+const address = (order.shipping_address ?? null) as Address | null;
+const cityLine = address ? [address.city, [address.state, address.postal_code].filter(Boolean).join(' ')].filter(Boolean).join(', ') : '';
+---
+
+<div class="order-summary">
+  <section aria-label="Items">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Candle</th>
+          <th scope="col" class="num">Qty</th>
+          <th scope="col" class="num">Price</th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          items.map((item) => (
+            <tr>
+              <td class="serif item-name">{item.name}</td>
+              <td class="num">{item.quantity}</td>
+              <td class="num">{formatCents(item.unit_price_cents * item.quantity)}</td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+  </section>
+
+  <dl class="totals">
+    <div><dt>Subtotal</dt><dd>{formatCents(order.subtotal_cents)}</dd></div>
+    <div><dt>Shipping</dt><dd>{order.shipping_cents === 0 ? 'Complimentary' : formatCents(order.shipping_cents)}</dd></div>
+    <div><dt>Sales tax</dt><dd>{formatCents(order.tax_cents)}</dd></div>
+    <div class="total"><dt>Total</dt><dd>{formatCents(order.total_cents)}</dd></div>
+    {
+      order.amount_refunded_cents > 0 && (
+        <div><dt>Refunded</dt><dd>−{formatCents(order.amount_refunded_cents)}</dd></div>
+      )
+    }
+  </dl>
+
+  {
+    address && (
+      <section class="address">
+        <Heading class="eyebrow">Shipping to</Heading>
+        <address>
+          {address.name && <>{address.name}<br /></>}
+          {address.line1}
+          {address.line2 && <><br />{address.line2}</>}
+          <br />
+          {cityLine}
+        </address>
+      </section>
+    )
+  }
+</div>
+
+<style>
+  .order-summary {
+    display: grid;
+    gap: 2rem;
+  }
+
+  .item-name { font-size: 1.0625rem; }
+
+  .address {
+    display: grid;
+    gap: 0.5rem;
+  }
+
+  address {
+    font-style: normal;
+    font-size: var(--fs-small);
+    line-height: 1.7;
+  }
+</style>

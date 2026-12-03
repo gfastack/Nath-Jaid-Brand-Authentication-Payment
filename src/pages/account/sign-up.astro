@@ -1,0 +1,130 @@
+---
+// Create an account. Never required to buy; guest orders are claimed once the email is verified.
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import Button from '../../components/Button.astro';
+import Field from '../../components/Field.astro';
+import { accountCopy } from '../../data/order-status';
+import {
+  confirmUrl,
+  EMAIL_PATTERN,
+  field,
+  MIN_PASSWORD_LENGTH,
+  password,
+  readForm,
+  safeNext,
+  type FieldErrors,
+} from '../../lib/server/forms';
+import { setSessionMarker } from '../../lib/server/supabase';
+
+export const prerender = false;
+
+const { supabase } = Astro.locals;
+let next = safeNext(Astro.url.searchParams.get('next'));
+let email = (Astro.url.searchParams.get('email') ?? '').slice(0, 200);
+let fullName = '';
+const errors: FieldErrors = {};
+let formError = '';
+let checkEmail = false;
+
+const form = await readForm(Astro.request);
+if (form && supabase) {
+  fullName = field(form, 'full_name', 120);
+  email = field(form, 'email');
+  next = safeNext(field(form, 'next', 512));
+  const pw = password(form);
+
+  if (!fullName) errors.full_name = 'Please enter your name.';
+  if (!email) errors.email = 'Please enter your email address.';
+  else if (!EMAIL_PATTERN.test(email)) errors.email = 'Please enter an email address like name@example.com.';
+  if (!pw) errors.password = 'Please choose a password.';
+  else if (pw.length < MIN_PASSWORD_LENGTH) errors.password = `Please use at least ${MIN_PASSWORD_LENGTH} characters.`;
+
+  if (!Object.keys(errors).length) {
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password: pw,
+      options: { data: { full_name: fullName }, emailRedirectTo: confirmUrl(Astro.url.origin, next) },
+    });
+    if (error) {
+      if (error.code === 'weak_password') errors.password = 'Please choose a stronger password.';
+      else if (error.status === 429) formError = 'Too many sign-ups from here just now. Please wait a few minutes and try again.';
+      else formError = "We couldn't create your account just now. Please try again.";
+    } else if (data.session) {
+      // Email confirmation is off (local testing only): the account is ready straight away.
+      await supabase.rpc('claim_guest_orders');
+      setSessionMarker(Astro.cookies, true);
+      return Astro.redirect(next, 303);
+    } else {
+      checkEmail = true;
+    }
+  }
+}
+---
+
+<BaseLayout title="Create your account" description="Create a NATH & JAID account to follow your orders." noindex>
+  <section class="section page">
+    <div class="container page-narrow">
+      <header class="page-header">
+        <p class="eyebrow">Your account</p>
+        <h1>{accountCopy.signUp}</h1>
+        {!checkEmail && <p class="muted">Follow your orders in one place. Checking out as a guest is always welcome too.</p>}
+      </header>
+
+      {formError && <p class="notice notice--error" role="alert">{formError}</p>}
+
+      {
+        checkEmail ? (
+          <p class="notice" role="status">
+            {accountCopy.checkEmailToConfirm} We sent the link to {email}.
+          </p>
+        ) : (
+          <form method="post" class="form-stack" novalidate data-validate-submit>
+            <input type="hidden" name="next" value={next} />
+            <Field
+              id="sign-up-name"
+              name="full_name"
+              label="Name"
+              autocomplete="name"
+              required
+              value={fullName}
+              error={errors.full_name}
+              requiredMessage="Please enter your name."
+            />
+            <Field
+              id="sign-up-email"
+              name="email"
+              label="Email address"
+              type="email"
+              autocomplete="email"
+              required
+              value={email}
+              error={errors.email}
+              requiredMessage="Please enter your email address."
+            />
+            <Field
+              id="sign-up-password"
+              name="password"
+              label="Password"
+              type="password"
+              autocomplete="new-password"
+              required
+              minlength={MIN_PASSWORD_LENGTH}
+              hint={`At least ${MIN_PASSWORD_LENGTH} characters.`}
+              error={errors.password}
+              requiredMessage="Please choose a password."
+            />
+            <Button type="submit" block>Create account</Button>
+          </form>
+        )
+      }
+
+      <div class="link-row">
+        <p>Already have an account? <a class="inline-link" href={`/account/sign-in?next=${encodeURIComponent(next)}`}>Sign in.</a></p>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
+
+<script>
+  import '../../scripts/forms';
+</script>

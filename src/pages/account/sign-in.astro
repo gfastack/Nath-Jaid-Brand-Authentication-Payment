@@ -1,0 +1,116 @@
+---
+// Sign in with a password or an emailed magic link. Copy from brand/voice.md ("Account").
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import Button from '../../components/Button.astro';
+import Field from '../../components/Field.astro';
+import { accountCopy, signInNotices } from '../../data/order-status';
+import { confirmUrl, EMAIL_PATTERN, field, password, readForm, safeNext, type FieldErrors } from '../../lib/server/forms';
+import { setSessionMarker } from '../../lib/server/supabase';
+
+export const prerender = false;
+
+const { supabase } = Astro.locals;
+let next = safeNext(Astro.url.searchParams.get('next'));
+let email = (Astro.url.searchParams.get('email') ?? '').slice(0, 200);
+const notice = signInNotices[Astro.url.searchParams.get('notice') ?? ''] ?? '';
+const errors: FieldErrors = {};
+let formError = '';
+let magicSent = false;
+
+const form = await readForm(Astro.request);
+if (form && supabase) {
+  const intent = field(form, 'intent');
+  email = field(form, 'email');
+  next = safeNext(field(form, 'next', 512));
+  if (!email) errors.email = 'Please enter your email address.';
+  else if (!EMAIL_PATTERN.test(email)) errors.email = 'Please enter an email address like name@example.com.';
+
+  if (intent === 'magic') {
+    if (!errors.email) {
+      const { error } = await supabase.auth.signInWithOtp({
+        email,
+        options: { shouldCreateUser: false, emailRedirectTo: confirmUrl(Astro.url.origin, next) },
+      });
+      // The same message whether or not an account exists, so the form can't be used to test emails.
+      if (error?.status === 429) formError = 'Too many emails have been requested. Please wait a few minutes and try again.';
+      else magicSent = true;
+    }
+  } else {
+    const pw = password(form);
+    if (!pw) errors.password = 'Please enter your password.';
+    if (!Object.keys(errors).length) {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password: pw });
+      if (error) {
+        if (error.code === 'email_not_confirmed') formError = signInNotices['confirm-email']!;
+        else if (error.status === 429) formError = 'Too many attempts. Please wait a few minutes and try again.';
+        else formError = accountCopy.wrongPassword;
+      } else if (data.user) {
+        await supabase.rpc('claim_guest_orders');
+        setSessionMarker(Astro.cookies, true);
+        return Astro.redirect(next, 303);
+      }
+    }
+  }
+}
+---
+
+<BaseLayout title="Sign in" description="Sign in to your NATH & JAID account." noindex>
+  <section class="section page">
+    <div class="container page-narrow">
+      <header class="page-header">
+        <p class="eyebrow">Your account</p>
+        <h1>{accountCopy.signIn}</h1>
+      </header>
+
+      {notice && !form && <p class="notice" role="status">{notice}</p>}
+      {formError && <p class="notice notice--error" role="alert">{formError}</p>}
+
+      {
+        magicSent ? (
+          <p class="notice" role="status">
+            {accountCopy.magicLinkSent}
+          </p>
+        ) : (
+          <form method="post" class="form-stack" novalidate data-validate-submit>
+            <input type="hidden" name="next" value={next} />
+            <Field
+              id="sign-in-email"
+              name="email"
+              label="Email address"
+              type="email"
+              autocomplete="email"
+              required
+              value={email}
+              error={errors.email}
+              requiredMessage="Please enter your email address."
+            />
+            <Field
+              id="sign-in-password"
+              name="password"
+              label="Password"
+              type="password"
+              autocomplete="current-password"
+              required
+              error={errors.password}
+              requiredMessage="Please enter your password."
+            />
+            <Button type="submit" block name="intent" value="password">Sign in</Button>
+            <p class="divider">or</p>
+            <Button type="submit" block class="btn--quiet" name="intent" value="magic" data-skip-validation="password">
+              Email me a sign-in link
+            </Button>
+          </form>
+        )
+      }
+
+      <div class="link-row">
+        <a class="inline-link" href="/account/reset-password">Forgot your password?</a>
+        <p>New here? <a class="inline-link" href={`/account/sign-up?next=${encodeURIComponent(next)}`}>Create an account.</a></p>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
+
+<script>
+  import '../../scripts/forms';
+</script>

@@ -1,0 +1,496 @@
+---
+// Local bag: contents live only in the visitor's browser and are sent to /api/checkout as slugs and
+// quantities. The shipping shown here is an estimate; the server recomputes every amount.
+import { getImage } from 'astro:assets';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import TextLink from '../components/TextLink.astro';
+import Button from '../components/Button.astro';
+import { activeCollection, formatShortNotes, liveProducts, productHref } from '../data/catalog';
+import { accountCopy } from '../data/order-status';
+
+// Product facts the bag script needs, taken from the central catalog.
+const catalog = await Promise.all(
+  liveProducts.map(async (product) => {
+    const [primary] = product.images;
+    const thumb = primary ? await getImage({ src: primary.src, width: 240, format: 'webp' }) : undefined;
+    return {
+      slug: product.slug,
+      name: product.name,
+      notes: formatShortNotes(product.shortNotes),
+      price: product.price,
+      href: productHref(product),
+      image: thumb?.src ?? '',
+      alt: primary?.alt ?? '',
+    };
+  }),
+);
+const catalogJson = JSON.stringify(catalog).replace(/</g, '\\u003c');
+---
+
+<BaseLayout title="Your bag" description="Review the candles in your NATH & JAID bag.">
+  <section class="bag section">
+    <div class="container">
+      <h1>Your bag</h1>
+
+      <p class="notice cancel-note" role="status" data-cancel-note hidden>{accountCopy.checkoutCancelled}</p>
+
+      <div class="bag-empty" data-bag-empty>
+        <p class="lead">Your bag is empty — for now.</p>
+        <TextLink href={activeCollection.route}>Explore the collection</TextLink>
+      </div>
+
+      <div class="bag-contents" data-bag-contents hidden>
+        <ul class="bag-items" data-bag-items aria-label="Items in your bag"></ul>
+
+        <aside class="summary" aria-labelledby="summary-heading">
+          <h2 id="summary-heading" class="summary-heading">Summary</h2>
+          <dl class="summary-lines">
+            <div>
+              <dt>Subtotal</dt>
+              <dd class="price" data-subtotal></dd>
+            </div>
+            <div>
+              <dt>Shipping</dt>
+              <dd class="price" data-shipping></dd>
+            </div>
+            <div class="estimate">
+              <dt>Estimated total</dt>
+              <dd class="price" data-total></dd>
+            </div>
+          </dl>
+          <p class="muted summary-note">Sales tax is added at checkout.</p>
+          <p class="notice notice--error" role="alert" tabindex="-1" data-checkout-error hidden></p>
+          <Button block data-checkout>Checkout</Button>
+          <p class="summary-note" data-guest-note>
+            {accountCopy.guestWelcome}{' '}
+            <a class="inline-link" href="/account/sign-in?next=%2Fbag">Sign in</a>
+          </p>
+          <p class="muted summary-note">
+            You'll pay securely with Stripe. By checking out you agree to our{' '}
+            <a class="inline-link" href="/policies/terms">Terms</a>. See{' '}
+            <a class="inline-link" href="/policies/shipping">Shipping</a> and{' '}
+            <a class="inline-link" href="/policies/returns">Returns</a>.
+          </p>
+        </aside>
+      </div>
+
+      <p class="sr-only" aria-live="polite" data-bag-status></p>
+
+      <template data-item-template>
+        <li class="bag-item">
+          <a class="item-media" data-link tabindex="-1" aria-hidden="true">
+            <img data-image width="240" height="300" alt="" loading="lazy" />
+          </a>
+          <div class="item-info">
+            <h2 class="item-name"><a data-link data-name></a></h2>
+            <p class="item-notes muted" data-notes></p>
+            <p class="stock-note" data-item-stock hidden></p>
+            <div class="item-actions">
+              <div class="stepper" role="group" data-stepper>
+                <button type="button" class="step" data-decrease>
+                  <span aria-hidden="true">−</span>
+                </button>
+                <output class="qty" data-qty aria-live="off"></output>
+                <button type="button" class="step" data-increase>
+                  <span aria-hidden="true">+</span>
+                </button>
+              </div>
+              <button type="button" class="remove" data-remove>Remove</button>
+            </div>
+          </div>
+          <p class="item-price price" data-line-price></p>
+        </li>
+      </template>
+
+      <script is:inline type="application/json" data-bag-catalog set:html={catalogJson} />
+    </div>
+  </section>
+</BaseLayout>
+
+<script>
+  import { MAX_QUANTITY, onBagChange, readBag, removeFromBag, setQuantity, type BagContents } from '../scripts/bag';
+  import { formatCents, shippingCents, toCents } from '../lib/commerce';
+  import { loadStock, type StockLevels } from '../scripts/stock';
+
+  interface CatalogItem {
+    slug: string;
+    name: string;
+    notes: string;
+    price: number;
+    href: string;
+    image: string;
+    alt: string;
+  }
+
+  const catalogEl = document.querySelector<HTMLScriptElement>('[data-bag-catalog]');
+  const catalog: CatalogItem[] = catalogEl ? JSON.parse(catalogEl.textContent ?? '[]') : [];
+  const list = document.querySelector<HTMLUListElement>('[data-bag-items]');
+  const template = document.querySelector<HTMLTemplateElement>('[data-item-template]');
+  const empty = document.querySelector<HTMLElement>('[data-bag-empty]');
+  const contents = document.querySelector<HTMLElement>('[data-bag-contents]');
+  const subtotalEl = document.querySelector<HTMLElement>('[data-subtotal]');
+  const shippingEl = document.querySelector<HTMLElement>('[data-shipping]');
+  const totalEl = document.querySelector<HTMLElement>('[data-total]');
+  const status = document.querySelector<HTMLElement>('[data-bag-status]');
+  const checkoutButton = document.querySelector<HTMLButtonElement>('[data-checkout]');
+  const checkoutError = document.querySelector<HTMLElement>('[data-checkout-error]');
+  const guestNote = document.querySelector<HTMLElement>('[data-guest-note]');
+  const cancelNote = document.querySelector<HTMLElement>('[data-cancel-note]');
+
+  const money = (amount: number) => formatCents(toCents(amount));
+  const announce = (message: string) => {
+    if (status) status.textContent = message;
+  };
+
+  const CHECKOUT_LABEL = 'Checkout';
+  const SOLD_OUT_IN_BAG = 'Sold out — remove it to check out.';
+  const FALLBACK_ERROR = "We couldn't open checkout just now. Your bag is safe — please try again in a moment.";
+
+  let stock: StockLevels = {};
+  /** Messages from the last checkout attempt, by slug; cleared when that candle's quantity changes. */
+  const shortages = new Map<string, string>();
+  let busy = false;
+
+  if (new URLSearchParams(location.search).get('checkout') === 'cancelled' && cancelNote) cancelNote.hidden = false;
+  if (guestNote && document.cookie.split('; ').some((c) => c.startsWith('nj-session='))) guestNote.hidden = true;
+
+  function showCheckoutError(message: string) {
+    if (!checkoutError) return;
+    checkoutError.textContent = message;
+    checkoutError.hidden = !message;
+    if (message) checkoutError.focus();
+  }
+
+  function updateCheckoutButton(items: CatalogItem[]) {
+    if (!checkoutButton) return;
+    const soldOut = items.some((item) => stock[item.slug] === 'sold_out');
+    checkoutButton.disabled = busy || soldOut || items.length === 0;
+    checkoutButton.textContent = busy ? 'Opening checkout…' : CHECKOUT_LABEL;
+  }
+
+  function render(bag: BagContents) {
+    if (!list || !template || !empty || !contents) return;
+    // Remember focus so re-rendering doesn't drop keyboard users back to the top of the page.
+    const active = document.activeElement as HTMLElement | null;
+    const focusKey = active?.closest<HTMLElement>('[data-slug]')?.dataset.slug;
+    const focusRole = active ? ['data-decrease', 'data-increase', 'data-remove'].find((a) => active.hasAttribute(a)) : undefined;
+
+    const items = catalog.filter((item) => (bag[item.slug] ?? 0) > 0);
+    list.replaceChildren();
+    let subtotal = 0;
+
+    for (const item of items) {
+      const quantity = bag[item.slug] ?? 0;
+      subtotal += quantity * item.price;
+      const node = template.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
+      node.dataset.slug = item.slug;
+      node.querySelectorAll<HTMLAnchorElement>('[data-link]').forEach((a) => (a.href = item.href));
+      const img = node.querySelector<HTMLImageElement>('[data-image]')!;
+      img.src = item.image;
+      node.querySelector('[data-name]')!.textContent = item.name;
+      node.querySelector('[data-notes]')!.textContent = item.notes;
+      node.querySelector('[data-qty]')!.textContent = String(quantity);
+      node.querySelector('[data-line-price]')!.textContent = money(quantity * item.price);
+
+      const stockNote = node.querySelector<HTMLElement>('[data-item-stock]')!;
+      const stockMessage = shortages.get(item.slug) ?? (stock[item.slug] === 'sold_out' ? SOLD_OUT_IN_BAG : '');
+      stockNote.textContent = stockMessage;
+      stockNote.hidden = !stockMessage;
+
+      const stepper = node.querySelector<HTMLElement>('[data-stepper]')!;
+      stepper.setAttribute('aria-label', `Quantity of ${item.name}: ${quantity}`);
+      const decrease = node.querySelector<HTMLButtonElement>('[data-decrease]')!;
+      const increase = node.querySelector<HTMLButtonElement>('[data-increase]')!;
+      const remove = node.querySelector<HTMLButtonElement>('[data-remove]')!;
+      decrease.setAttribute('aria-label', `Decrease quantity of ${item.name}`);
+      increase.setAttribute('aria-label', `Increase quantity of ${item.name}`);
+      remove.setAttribute('aria-label', `Remove ${item.name} from your bag`);
+      decrease.disabled = quantity <= 1;
+      increase.disabled = quantity >= MAX_QUANTITY;
+
+      decrease.addEventListener('click', () => {
+        shortages.delete(item.slug);
+        setQuantity(item.slug, quantity - 1);
+        announce(`${item.name} quantity ${quantity - 1}.`);
+      });
+      increase.addEventListener('click', () => {
+        shortages.delete(item.slug);
+        setQuantity(item.slug, quantity + 1);
+        announce(`${item.name} quantity ${quantity + 1}.`);
+      });
+      remove.addEventListener('click', () => {
+        shortages.delete(item.slug);
+        removeFromBag(item.slug);
+        announce(`${item.name} removed from your bag.`);
+      });
+
+      list.append(node);
+    }
+
+    empty.hidden = items.length > 0;
+    contents.hidden = items.length === 0;
+    const subtotalCents = toCents(subtotal);
+    const shipping = shippingCents(subtotalCents);
+    if (subtotalEl) subtotalEl.textContent = formatCents(subtotalCents);
+    if (shippingEl) shippingEl.textContent = shipping === 0 ? 'Complimentary' : formatCents(shipping);
+    if (totalEl) totalEl.textContent = formatCents(subtotalCents + shipping);
+    updateCheckoutButton(items);
+    if (shortages.size === 0 && checkoutError && !checkoutError.hidden && !busy) showCheckoutError('');
+
+    // Restore focus to the same control, or a sensible neighbour when it disappeared.
+    if (focusKey && focusRole) {
+      const row = list.querySelector<HTMLElement>(`[data-slug="${focusKey}"]`);
+      let target = row?.querySelector<HTMLButtonElement>(`[${focusRole}]`);
+      if (target?.disabled) target = row?.querySelector<HTMLButtonElement>('[data-decrease]:not(:disabled), [data-increase]:not(:disabled)');
+      if (!target) target = list.querySelector<HTMLButtonElement>('[data-remove]') ?? undefined;
+      (target ?? empty.querySelector<HTMLElement>('a'))?.focus();
+    }
+  }
+
+  render(readBag());
+  onBagChange(render);
+  loadStock().then((levels) => {
+    stock = levels;
+    render(readBag());
+  });
+
+  async function checkout() {
+    const bag = readBag();
+    const items = catalog
+      .filter((item) => (bag[item.slug] ?? 0) > 0)
+      .map((item) => ({ slug: item.slug, quantity: bag[item.slug]! }));
+    if (items.length === 0 || busy) return;
+
+    busy = true;
+    showCheckoutError('');
+    updateCheckoutButton(catalog.filter((item) => (bag[item.slug] ?? 0) > 0));
+    try {
+      const response = await fetch('/api/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ items }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        url?: string;
+        redirect?: string;
+        error?: string;
+        message?: string;
+        shortages?: { slug: string; message: string }[];
+      };
+      if (response.ok && data.url) {
+        window.location.assign(data.url);
+        return;
+      }
+      if (data.redirect) {
+        window.location.assign(data.redirect);
+        return;
+      }
+      if (data.error === 'stock' && data.shortages) {
+        // Never change quantities on the visitor's behalf: explain, and let them update the bag.
+        shortages.clear();
+        for (const shortage of data.shortages) shortages.set(shortage.slug, shortage.message);
+      }
+      busy = false;
+      render(readBag());
+      showCheckoutError(data.message ?? FALLBACK_ERROR);
+    } catch {
+      busy = false;
+      render(readBag());
+      showCheckoutError(FALLBACK_ERROR);
+    }
+  }
+
+  checkoutButton?.addEventListener('click', checkout);
+  // Returning with the browser's back button from Stripe restores this page from cache; reset the button.
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) {
+      busy = false;
+      render(readBag());
+    }
+  });
+</script>
+
+<style>
+  .bag { padding-top: clamp(2.5rem, 2rem + 2vw, 4rem); }
+
+  .bag h1 { margin-bottom: clamp(2rem, 1.5rem + 2vw, 3rem); }
+
+  .bag-empty {
+    display: grid;
+    justify-items: start;
+    gap: 1.25rem;
+  }
+
+  .bag-contents {
+    display: grid;
+    gap: 3rem;
+  }
+
+  .bag-items {
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--color-rule);
+  }
+
+  .bag-item {
+    display: grid;
+    grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+    gap: 1rem;
+    align-items: start;
+    padding-block: 1.5rem;
+    border-bottom: 1px solid var(--color-rule);
+  }
+
+  .item-media {
+    display: block;
+    aspect-ratio: 4 / 5;
+    background: var(--color-soft-ivory);
+    overflow: hidden;
+  }
+
+  .item-media img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .item-info {
+    display: grid;
+    gap: 0.35rem;
+  }
+
+  .item-name { font-size: var(--fs-h3); }
+
+  .item-name a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .item-name a:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--color-warm-gold);
+    text-underline-offset: 0.2em;
+  }
+
+  .item-notes { font-size: var(--fs-small); }
+
+  .item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    margin-top: 0.5rem;
+  }
+
+  .stepper {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--color-control-border);
+  }
+
+  .step {
+    display: grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-evergreen);
+    font-size: 1.125rem;
+  }
+
+  .step:hover:not(:disabled) { background: var(--color-soft-ivory); }
+
+  .step:disabled {
+    cursor: not-allowed;
+    color: var(--color-control-border);
+  }
+
+  .qty {
+    min-width: 2rem;
+    text-align: center;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .remove {
+    min-height: 2.75rem;
+    padding: 0 0.25rem;
+    border: 0;
+    background: none;
+    color: var(--color-text-muted);
+    font-size: var(--fs-small);
+    text-decoration: underline;
+    text-decoration-color: var(--color-warm-gold);
+    text-underline-offset: 0.25em;
+  }
+
+  .remove:hover { color: var(--color-evergreen); }
+
+  .item-price { font-size: 1rem; }
+
+  .summary {
+    display: grid;
+    gap: 1.25rem;
+    align-content: start;
+    padding: 1.75rem;
+    background: var(--color-soft-ivory);
+  }
+
+  .summary-heading { font-size: var(--fs-h3); }
+
+  .summary-lines {
+    display: grid;
+    gap: 0.5rem;
+    padding-block: 1rem;
+    border-block: 1px solid var(--color-rule);
+  }
+
+  .summary-lines div {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1rem;
+  }
+
+  .summary-lines dd { margin: 0; }
+
+  .summary-lines .estimate {
+    margin-top: 0.5rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--color-rule);
+  }
+
+  .estimate dt { font-weight: 500; }
+
+  .estimate dd { font-size: 1.25rem; }
+
+  .summary-note { font-size: var(--fs-small); }
+
+  .cancel-note { margin-bottom: 2rem; }
+
+  .item-info .stock-note { margin-top: 0.25rem; }
+
+  @media (max-width: 479px) {
+    .bag-item { grid-template-columns: 4.5rem minmax(0, 1fr); }
+
+    .item-price {
+      grid-column: 2;
+      grid-row: 1;
+      justify-self: end;
+    }
+
+    .item-info { grid-column: 1 / -1; }
+  }
+
+  @media (min-width: 960px) {
+    .bag-contents {
+      grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr);
+      gap: 4rem;
+      align-items: start;
+    }
+
+    .bag-item { grid-template-columns: 7rem minmax(0, 1fr) auto; gap: 1.5rem; }
+  }
+</style>

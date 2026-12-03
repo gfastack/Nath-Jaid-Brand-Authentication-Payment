@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:0;background:#F7F2E8;font-family:Inter,Helvetica,Arial,sans-serif;color:#292824;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F7F2E8;">
+      <tr>
+        <td align="center" style="padding:40px 16px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#FFFDF8;">
+            <tr>
+              <td style="background:#183F35;padding:22px 32px;color:#F7F2E8;font-family:Georgia,'Times New Roman',serif;font-size:22px;letter-spacing:0.04em;">NATH &amp; JAID</td>
+            </tr>
+            <tr>
+              <td style="padding:36px 32px 12px;">
+                <h1 style="margin:0 0 16px;font-family:Georgia,'Times New Roman',serif;font-weight:400;font-size:28px;line-height:1.2;color:#183F35;">Reset your password.</h1>
+                <p style="margin:0 0 28px;font-size:16px;line-height:1.6;">Choose a new password with the link below.</p>
+                <a href="{{ .SiteURL }}/account/confirm?token_hash={{ .TokenHash }}&amp;type=recovery&amp;redirect_to={{ .RedirectTo }}"
+                   style="display:inline-block;padding:14px 28px;background:#183F35;color:#F7F2E8;text-decoration:none;font-size:13px;font-weight:600;letter-spacing:0.14em;text-transform:uppercase;">Choose a new password</a>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:28px 32px 36px;font-size:13px;line-height:1.6;color:#55534c;">
+                If you didn't ask for this, you can ignore this email.<br />
+                Questions? Write to <a href="mailto:info@nathjaid.com" style="color:#183F35;">info@nathjaid.com</a>.
+              </td>
+            </tr>
+          </table>
+          <p style="margin:20px 0 0;font-family:Georgia,'Times New Roman',serif;font-size:15px;color:#183F35;">Light the moment.</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

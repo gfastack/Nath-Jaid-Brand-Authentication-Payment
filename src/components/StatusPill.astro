@@ -1,0 +1,21 @@
+---
+// An order status label with a small colored dot. Labels from src/data/order-status.ts.
+import { orderStatusCopy, type OrderStatus } from '../data/order-status';
+
+interface Props {
+  status: OrderStatus;
+}
+
+const { status } = Astro.props;
+const colors: Record<OrderStatus, string> = {
+  pending_payment: 'var(--color-fall-amber)',
+  paid: 'var(--color-warm-gold)',
+  fulfilled: 'var(--color-evergreen)',
+  expired: 'var(--color-control-border)',
+  cancelled: 'var(--color-control-border)',
+  refunded: 'var(--color-fall-terracotta)',
+  partially_refunded: 'var(--color-fall-terracotta)',
+};
+---
+
+<span class="status-pill" style={`--status-color: ${colors[status]}`}>{orderStatusCopy[status].label}</span>

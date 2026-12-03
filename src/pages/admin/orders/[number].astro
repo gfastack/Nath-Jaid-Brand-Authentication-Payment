@@ -1,0 +1,291 @@
+---
+// Admin order detail: items, totals, customer, timeline, and the fulfil / cancel / refund / note actions.
+// Every action runs as the signed-in admin and is logged to order_events.
+import '../../../styles/admin.css';
+import { STRIPE_SECRET_KEY } from 'astro:env/server';
+import BaseLayout from '../../../layouts/BaseLayout.astro';
+import AdminNav from '../../../components/AdminNav.astro';
+import Button from '../../../components/Button.astro';
+import Field from '../../../components/Field.astro';
+import OrderSummary from '../../../components/OrderSummary.astro';
+import StatusPill from '../../../components/StatusPill.astro';
+import { formatCents, toCents } from '../../../lib/commerce';
+import { field, readForm, type FieldErrors } from '../../../lib/server/forms';
+import { stripe, stripeConfigured } from '../../../lib/server/stripe';
+
+export const prerender = false;
+
+const supabase = Astro.locals.supabase!;
+const admin = Astro.locals.user!;
+const number = (Astro.params.number ?? '').toUpperCase();
+
+const loadOrder = async () =>
+  /^NJ-\d{6,}$/.test(number) ? (await supabase.from('orders').select('*').eq('number', number).maybeSingle()).data : null;
+
+let order = await loadOrder();
+const errors: FieldErrors = {};
+let formError = '';
+
+const doneMessages: Record<string, string> = {
+  fulfil: 'Marked as fulfilled. The customer can now see the tracking details.',
+  cancel: 'Cancelled and refunded in full. The candles are back in stock.',
+  refund: 'Refund issued. The status updates when Stripe confirms it, usually within a minute.',
+  note: 'Note added.',
+  resolve: 'Marked as reviewed.',
+};
+const done = doneMessages[Astro.url.searchParams.get('done') ?? ''] ?? '';
+
+const form = await readForm(Astro.request);
+if (form && order) {
+  const intent = field(form, 'intent');
+  const remaining = order.total_cents - order.amount_refunded_cents;
+  const cancellable = ['paid', 'partially_refunded'].includes(order.status) && !order.fulfilled_at;
+  const fail = (message: string) => (formError = message);
+
+  try {
+    if (intent === 'fulfil') {
+      const carrier = field(form, 'carrier', 60);
+      const tracking = field(form, 'tracking_number', 120);
+      if (!carrier) errors.carrier = 'Enter the carrier.';
+      if (!tracking) errors.tracking_number = 'Enter the tracking number.';
+      if (!Object.keys(errors).length) {
+        const { error } = await supabase.rpc('admin_fulfil_order', { p_order_id: order.id, p_carrier: carrier, p_tracking_number: tracking });
+        if (error) fail(error.message);
+      }
+    } else if (intent === 'cancel') {
+      if (form.get('confirm') !== 'yes') fail('Tick the box to confirm the cancellation.');
+      else if (!cancellable) fail('Only a paid order that has not shipped can be cancelled.');
+      else if (!stripeConfigured() || !order.stripe_payment_intent_id) fail('This order has no Stripe payment to refund.');
+      else {
+        // Full refund of whatever has not been refunded yet, then cancel and restock.
+        const refund =
+          remaining > 0
+            ? await stripe().refunds.create(
+                { payment_intent: order.stripe_payment_intent_id, amount: remaining, reason: 'requested_by_customer', metadata: { order_id: order.id, admin_id: admin.id } },
+                { idempotencyKey: `cancel-${order.id}` },
+              )
+            : null;
+        const { error } = await supabase.rpc('admin_cancel_order', { p_order_id: order.id, p_refund_id: refund?.id ?? '' });
+        if (error) fail(`The refund went through, but the order could not be marked cancelled: ${error.message}`);
+      }
+    } else if (intent === 'refund') {
+      const amount = toCents(Number.parseFloat(field(form, 'amount', 20).replace(/[$,\s]/g, '')));
+      const restock = form.get('restock') === 'yes';
+      const nonce = field(form, 'nonce', 64);
+      if (!Number.isFinite(amount) || amount < 1 || amount > remaining) {
+        errors.amount = `Enter an amount between $0.01 and ${formatCents(remaining)}.`;
+      } else if (!stripeConfigured() || !order.stripe_payment_intent_id) {
+        fail('This order has no Stripe payment to refund.');
+      } else if (!nonce) {
+        fail('Reload the page and try again.');
+      } else {
+        // The form's one-time nonce makes a double submit refund only once.
+        const refund = await stripe().refunds.create(
+          { payment_intent: order.stripe_payment_intent_id, amount, metadata: { order_id: order.id, admin_id: admin.id } },
+          { idempotencyKey: `refund-${order.id}-${nonce}` },
+        );
+        const { error } = await supabase.rpc('admin_record_refund', {
+          p_order_id: order.id,
+          p_amount_cents: amount,
+          p_refund_id: refund.id,
+          p_restock: restock,
+        });
+        if (error) fail(`The refund went through, but it could not be logged: ${error.message}`);
+      }
+    } else if (intent === 'note') {
+      const note = field(form, 'note', 2000);
+      if (!note) errors.note = 'Write a note first.';
+      else {
+        const { error } = await supabase.rpc('admin_add_note', { p_order_id: order.id, p_note: note });
+        if (error) fail(error.message);
+      }
+    } else if (intent === 'resolve') {
+      const { error } = await supabase.rpc('admin_resolve_attention', { p_order_id: order.id });
+      if (error) fail(error.message);
+    }
+  } catch (error) {
+    fail(`Stripe could not complete that: ${error instanceof Error ? error.message : 'unknown error'}`);
+  }
+
+  if (!formError && !Object.keys(errors).length && intent in doneMessages) {
+    return Astro.redirect(`/admin/orders/${number}?done=${intent}`, 303);
+  }
+  order = await loadOrder();
+}
+
+if (!order) Astro.response.status = 404;
+
+const [{ data: items }, { data: events }] = order
+  ? await Promise.all([
+      supabase.from('order_items').select('name, quantity, unit_price_cents, product_slug').eq('order_id', order.id).order('id'),
+      supabase.from('order_events').select('type, data, actor_id, created_at').eq('order_id', order.id).order('created_at'),
+    ])
+  : [{ data: null }, { data: null }];
+
+const remaining = order ? order.total_cents - order.amount_refunded_cents : 0;
+const canFulfil = Boolean(order && ['paid', 'partially_refunded'].includes(order.status) && !order.fulfilled_at);
+const canCancel = canFulfil;
+const canRefund = Boolean(order && order.paid_at && remaining > 0 && order.status !== 'cancelled');
+const stripeMode = STRIPE_SECRET_KEY?.startsWith('sk_test_') || STRIPE_SECRET_KEY?.startsWith('rk_test_') ? 'test/' : '';
+const nonce = crypto.randomUUID();
+
+const eventLabels: Record<string, string> = {
+  created: 'Checkout started; stock reserved',
+  paid: 'Payment confirmed',
+  expired: 'Checkout closed; stock released',
+  fulfilled: 'Marked fulfilled',
+  cancelled: 'Cancelled',
+  refund_issued: 'Refund issued',
+  refunded: 'Refund confirmed by Stripe',
+  restocked: 'Candles returned to stock',
+  note: 'Note',
+  dispute: 'Dispute opened',
+  oversold: 'Paid after stock ran out — check stock',
+  claimed: 'Linked to the customer’s account',
+  attention_resolved: 'Marked as reviewed',
+};
+
+function describe(data: unknown): string {
+  const d = (data ?? {}) as Record<string, unknown>;
+  if (typeof d.note === 'string') return d.note;
+  const parts: string[] = [];
+  if (typeof d.carrier === 'string') parts.push(`${d.carrier} ${d.tracking_number ?? ''}`.trim());
+  if (typeof d.amount_cents === 'number') parts.push(formatCents(d.amount_cents));
+  if (typeof d.amount_refunded_cents === 'number') parts.push(`${formatCents(d.amount_refunded_cents)} refunded in total`);
+  if (typeof d.reason === 'string') parts.push(d.reason.replace(/_/g, ' '));
+  if (d.restock === true) parts.push('with restock');
+  return parts.join(' · ');
+}
+
+const dateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+---
+
+<BaseLayout title={order ? `${order.number} · Admin` : 'Order not found · Admin'} description="NATH & JAID order." noindex newsletter={false}>
+  <section class="admin">
+    <div class="container">
+      <AdminNav />
+      {
+        !order ? (
+          <h1>We couldn't find {number || 'that order'}.</h1>
+        ) : (
+          <>
+            <header class="page-header">
+              <a class="inline-link" href="/admin/orders">← Orders</a>
+              <h1>{order.number}</h1>
+              <p class="admin-inline">
+                <StatusPill status={order.status} />
+                {order.needs_attention && <span class="flag">Needs attention</span>}
+                <span class="muted">Placed {dateFormat.format(new Date(order.created_at))}</span>
+              </p>
+            </header>
+
+            {done && <p class="notice" role="status">{done}</p>}
+            {formError && <p class="notice notice--error" role="alert">{formError}</p>}
+
+            <div class="admin-grid admin-grid--split">
+              <div class="admin-grid">
+                <section class="admin-panel">
+                  <h2>Order</h2>
+                  <OrderSummary order={order} items={items ?? []} headingLevel="h3" />
+                </section>
+
+                <section class="admin-panel">
+                  <h2>Timeline</h2>
+                  <ol class="timeline">
+                    {(events ?? []).map((event) => (
+                      <li>
+                        <time datetime={event.created_at}>{dateFormat.format(new Date(event.created_at))}</time>
+                        <span><strong>{eventLabels[event.type] ?? event.type}</strong>{event.actor_id && <span class="muted"> · by {event.actor_id === admin.id ? 'you' : 'an admin'}</span>}</span>
+                        {describe(event.data) && <span>{describe(event.data)}</span>}
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+              </div>
+
+              <div class="admin-grid">
+                <section class="admin-panel">
+                  <h2>Customer</h2>
+                  <p>{order.email ?? '—'}</p>
+                  <p class="muted">{order.user_id ? 'Has an account' : 'Guest checkout'}</p>
+                  {order.carrier && <p>{order.carrier} · {order.tracking_number}</p>}
+                  {order.stripe_payment_intent_id && (
+                    <p>
+                      <a class="inline-link" href={`https://dashboard.stripe.com/${stripeMode}payments/${order.stripe_payment_intent_id}`} target="_blank" rel="noopener noreferrer">
+                        View payment in Stripe<span class="sr-only"> (opens in a new tab)</span>
+                      </a>
+                    </p>
+                  )}
+                </section>
+
+                {order.needs_attention && (
+                  <form method="post" class="admin-panel admin-actions">
+                    <h2>Needs attention</h2>
+                    <p class="muted">A dispute was opened or the payment landed after stock ran out. Check the timeline and Stripe, then mark it reviewed.</p>
+                    <input type="hidden" name="intent" value="resolve" />
+                    <Button type="submit" class="btn--quiet">Mark as reviewed</Button>
+                  </form>
+                )}
+
+                {canFulfil && (
+                  <form method="post" class="admin-panel admin-actions" novalidate data-validate-submit>
+                    <h2>Mark fulfilled</h2>
+                    <input type="hidden" name="intent" value="fulfil" />
+                    <Field id="carrier" name="carrier" label="Carrier" required error={errors.carrier} requiredMessage="Enter the carrier." />
+                    <Field id="tracking" name="tracking_number" label="Tracking number" required error={errors.tracking_number} requiredMessage="Enter the tracking number." />
+                    <Button type="submit">Mark fulfilled</Button>
+                  </form>
+                )}
+
+                {canRefund && (
+                  <form method="post" class="admin-panel admin-actions" novalidate data-validate-submit>
+                    <h2>Refund</h2>
+                    <p class="muted">Up to {formatCents(remaining)} can still be refunded. The status follows Stripe's confirmation.</p>
+                    <input type="hidden" name="intent" value="refund" />
+                    <input type="hidden" name="nonce" value={nonce} />
+                    <Field id="refund-amount" name="amount" label="Amount (USD)" required value={(remaining / 100).toFixed(2)} error={errors.amount} requiredMessage="Enter an amount." />
+                    {!order.restocked_at && (
+                      <label class="checkbox">
+                        <input type="checkbox" name="restock" value="yes" />
+                        Return this order's candles to stock
+                      </label>
+                    )}
+                    <Button type="submit" class="btn--quiet">Issue refund</Button>
+                  </form>
+                )}
+
+                {canCancel && (
+                  <form method="post" class="admin-panel admin-actions">
+                    <h2>Cancel order</h2>
+                    <p class="muted">Refunds {formatCents(remaining)} in full and returns the candles to stock.</p>
+                    <input type="hidden" name="intent" value="cancel" />
+                    <label class="checkbox">
+                      <input type="checkbox" name="confirm" value="yes" required />
+                      Yes, cancel and refund this order
+                    </label>
+                    <Button type="submit" class="btn--quiet">Cancel order</Button>
+                  </form>
+                )}
+
+                <form method="post" class="admin-panel admin-actions" novalidate data-validate-submit>
+                  <h2>Internal note</h2>
+                  <input type="hidden" name="intent" value="note" />
+                  <div class="field">
+                    <label for="note">Note</label>
+                    <textarea id="note" name="note" class="input" rows="3" maxlength="2000" required data-required-message="Write a note first." aria-describedby="note-error" aria-invalid={errors.note ? 'true' : undefined}></textarea>
+                    <p id="note-error" class="field-error" hidden={!errors.note}>{errors.note}</p>
+                  </div>
+                  <Button type="submit" class="btn--quiet">Add note</Button>
+                </form>
+              </div>
+            </div>
+          </>
+        )
+      }
+    </div>
+  </section>
+</BaseLayout>
+
+<script>
+  import '../../../scripts/forms';
+</script>

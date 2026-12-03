@@ -1,0 +1,157 @@
+---
+// Admin overview: orders waiting to ship, orders that need attention, and account-closing requests.
+import '../../styles/admin.css';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import AdminNav from '../../components/AdminNav.astro';
+import Button from '../../components/Button.astro';
+import StatusPill from '../../components/StatusPill.astro';
+import { formatCents } from '../../lib/commerce';
+import { field, readForm } from '../../lib/server/forms';
+import { serviceClient } from '../../lib/server/supabase';
+
+export const prerender = false;
+
+const supabase = Astro.locals.supabase!;
+let message = '';
+let formError = '';
+
+const form = await readForm(Astro.request);
+if (form && field(form, 'intent') === 'close-account') {
+  const userId = field(form, 'user_id', 64);
+  if (form.get('confirm') !== 'yes') formError = 'Tick the box to confirm before closing the account.';
+  else {
+    // Only accounts that asked to close can be closed here. Orders keep their records (user_id becomes null).
+    const { data: requests } = await supabase.rpc('admin_deletion_requests');
+    const request = requests?.find((r) => r.id === userId);
+    if (!request) formError = 'That account has no open closing request.';
+    else {
+      const { error } = await serviceClient().auth.admin.deleteUser(userId);
+      if (error) formError = `The account could not be closed: ${error.message}`;
+      else message = `Closed the account for ${request.email}. Let them know by email.`;
+    }
+  }
+}
+
+const countOf = async (statuses: ('paid' | 'partially_refunded' | 'pending_payment')[], unfulfilled = false) => {
+  let query = supabase.from('orders').select('id', { count: 'exact', head: true }).in('status', statuses);
+  if (unfulfilled) query = query.is('fulfilled_at', null);
+  return (await query).count ?? 0;
+};
+
+const [toShip, pending, attention, recent, deletions] = await Promise.all([
+  countOf(['paid', 'partially_refunded'], true),
+  countOf(['pending_payment']),
+  supabase.from('orders').select('number, status, email, total_cents, created_at').eq('needs_attention', true).order('created_at'),
+  supabase
+    .from('orders')
+    .select('number, status, email, total_cents, created_at')
+    .neq('status', 'expired')
+    .order('created_at', { ascending: false })
+    .limit(8),
+  supabase.rpc('admin_deletion_requests'),
+]);
+
+const dateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+---
+
+<BaseLayout title="Admin" description="NATH & JAID order management." noindex newsletter={false}>
+  <section class="admin">
+    <div class="container">
+      <AdminNav />
+      <h1>Overview</h1>
+
+      {message && <p class="notice" role="status">{message}</p>}
+      {formError && <p class="notice notice--error" role="alert">{formError}</p>}
+
+      <div class="admin-stats">
+        <a class="admin-stat" href="/admin/orders?status=paid"><strong>{toShip}</strong><span>Paid, waiting to ship</span></a>
+        <a class="admin-stat" href="/admin/orders?status=pending_payment"><strong>{pending}</strong><span>Open checkouts</span></a>
+        <a class="admin-stat" href="#attention"><strong>{attention.data?.length ?? 0}</strong><span>Need attention</span></a>
+        <a class="admin-stat" href="#closing"><strong>{deletions.data?.length ?? 0}</strong><span>Account-closing requests</span></a>
+      </div>
+
+      <section id="attention" class="admin-table-wrap">
+        <h2>Needs attention</h2>
+        {
+          attention.data?.length ? (
+            <table class="data-table">
+              <thead><tr><th>Order</th><th>Customer</th><th>Status</th><th class="num">Total</th></tr></thead>
+              <tbody>
+                {attention.data.map((order) => (
+                  <tr>
+                    <td><a class="inline-link" href={`/admin/orders/${order.number}`}>{order.number}</a> <span class="flag">Review</span></td>
+                    <td>{order.email}</td>
+                    <td><StatusPill status={order.status} /></td>
+                    <td class="num">{formatCents(order.total_cents)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p class="muted">Nothing needs attention. Disputes and late payments appear here.</p>
+          )
+        }
+      </section>
+
+      <section class="admin-table-wrap">
+        <h2>Recent orders</h2>
+        <table class="data-table">
+          <thead><tr><th>Order</th><th>Placed</th><th>Customer</th><th>Status</th><th class="num">Total</th></tr></thead>
+          <tbody>
+            {
+              (recent.data ?? []).map((order) => (
+                <tr>
+                  <td><a class="inline-link" href={`/admin/orders/${order.number}`}>{order.number}</a></td>
+                  <td>{dateFormat.format(new Date(order.created_at))}</td>
+                  <td>{order.email ?? '—'}</td>
+                  <td><StatusPill status={order.status} /></td>
+                  <td class="num">{formatCents(order.total_cents)}</td>
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+        <p><a class="text-link" href="/admin/orders">All orders</a></p>
+      </section>
+
+      <section id="closing">
+        <h2>Account-closing requests</h2>
+        {
+          deletions.data?.length ? (
+            <ul class="admin-grid closing-list">
+              {deletions.data.map((request) => (
+                <li class="admin-panel">
+                  <p><strong>{request.full_name || 'No name'}</strong> · {request.email}</p>
+                  <p class="muted">Requested {dateFormat.format(new Date(request.requested_at))}</p>
+                  <form method="post" class="admin-inline">
+                    <input type="hidden" name="intent" value="close-account" />
+                    <input type="hidden" name="user_id" value={request.id} />
+                    <label class="checkbox">
+                      <input type="checkbox" name="confirm" value="yes" required />
+                      Close this account (orders are kept)
+                    </label>
+                    <Button type="submit" class="btn--quiet">Close account</Button>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p class="muted">No open requests.</p>
+          )
+        }
+      </section>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .closing-list {
+    padding: 0;
+    list-style: none;
+  }
+
+  .closing-list li {
+    display: grid;
+    gap: 0.5rem;
+  }
+</style>

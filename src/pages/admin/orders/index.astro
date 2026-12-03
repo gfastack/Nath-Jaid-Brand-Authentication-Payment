@@ -1,0 +1,105 @@
+---
+// Admin orders list: filter by status, search by order number or email, newest first.
+import '../../../styles/admin.css';
+import BaseLayout from '../../../layouts/BaseLayout.astro';
+import AdminNav from '../../../components/AdminNav.astro';
+import Button from '../../../components/Button.astro';
+import StatusPill from '../../../components/StatusPill.astro';
+import { orderStatusCopy, type OrderStatus } from '../../../data/order-status';
+import { formatCents } from '../../../lib/commerce';
+
+export const prerender = false;
+
+const PAGE_SIZE = 50;
+const supabase = Astro.locals.supabase!;
+const params = Astro.url.searchParams;
+const statuses = Object.keys(orderStatusCopy) as OrderStatus[];
+const status = statuses.find((s) => s === params.get('status')) ?? null;
+const q = (params.get('q') ?? '').trim().slice(0, 120);
+const page = Math.max(1, Math.min(1000, Number.parseInt(params.get('page') ?? '1', 10) || 1));
+
+let query = supabase
+  .from('orders')
+  .select('number, status, email, total_cents, created_at, fulfilled_at, needs_attention', { count: 'exact' })
+  .order('created_at', { ascending: false })
+  .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1);
+
+// Abandoned checkouts are hidden unless asked for.
+if (status) query = query.eq('status', status);
+else query = query.neq('status', 'expired');
+
+if (/^nj-\d+$/i.test(q)) query = query.eq('number', q.toUpperCase());
+else if (q) query = query.ilike('email', `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+
+const { data: orders, count, error } = await query;
+const pages = Math.max(1, Math.ceil((count ?? 0) / PAGE_SIZE));
+const dateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+const pageHref = (n: number) => {
+  const next = new URLSearchParams(params);
+  next.set('page', String(n));
+  return `?${next}`;
+};
+---
+
+<BaseLayout title="Orders · Admin" description="NATH & JAID orders." noindex newsletter={false}>
+  <section class="admin">
+    <div class="container">
+      <AdminNav />
+      <h1>Orders</h1>
+
+      <form method="get" class="admin-filters" role="search">
+        <div class="field">
+          <label for="filter-status">Status</label>
+          <select id="filter-status" name="status" class="input">
+            <option value="">All (except abandoned)</option>
+            {statuses.map((s) => <option value={s} selected={s === status}>{orderStatusCopy[s].label}</option>)}
+          </select>
+        </div>
+        <div class="field">
+          <label for="filter-q">Order number or email</label>
+          <input id="filter-q" name="q" type="search" class="input" value={q} />
+        </div>
+        <Button type="submit">Filter</Button>
+        {(status || q) && <a class="text-link" href="/admin/orders">Clear</a>}
+      </form>
+
+      {error && <p class="notice notice--error" role="alert">Orders could not be loaded: {error.message}</p>}
+
+      <div class="admin-table-wrap">
+        <table class="data-table">
+          <caption class="sr-only">Orders, newest first</caption>
+          <thead>
+            <tr><th scope="col">Order</th><th scope="col">Placed</th><th scope="col">Customer</th><th scope="col">Status</th><th scope="col" class="num">Total</th></tr>
+          </thead>
+          <tbody>
+            {
+              (orders ?? []).map((order) => (
+                <tr>
+                  <td>
+                    <a class="inline-link" href={`/admin/orders/${order.number}`}>{order.number}</a>
+                    {order.needs_attention && <span class="flag">Review</span>}
+                  </td>
+                  <td>{dateFormat.format(new Date(order.created_at))}</td>
+                  <td>{order.email ?? '—'}</td>
+                  <td><StatusPill status={order.status} /></td>
+                  <td class="num">{formatCents(order.total_cents)}</td>
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+        {orders?.length === 0 && <p class="muted">No orders match.</p>}
+      </div>
+
+      {
+        pages > 1 && (
+          <nav aria-label="Pages" class="admin-inline">
+            {page > 1 && <a class="text-link" href={pageHref(page - 1)}>Newer</a>}
+            <span class="muted">Page {page} of {pages}</span>
+            {page < pages && <a class="text-link" href={pageHref(page + 1)}>Older</a>}
+          </nav>
+        )
+      }
+    </div>
+  </section>
+</BaseLayout>

@@ -68,6 +68,16 @@ The brand may live in the premium home-fragrance and lifestyle space, but it mus
 |---|---|
 | Customer email | info@nathjaid.com |
 | Complimentary shipping | Orders of $35 or more |
+| Shipping under $35 | $6 flat rate |
+| Ship-to countries | United States only |
+| Processing time | Ships within 2–3 business days (**pending confirmation**) |
+| Currency | US dollars (USD) |
+| Sales tax | 3.25% on candles, not on shipping; the same rate for every US address |
+| Legal business name | Nath & Jaid Fragrances |
+| Support email for receipts | info@nathjaid.com |
+| Card statement descriptor | `NATH AND JAID` (max 22 characters; **pending confirmation**) |
+
+Policy text lives in [`policies/`](./policies/), one file per policy.
 
 ## Directory Guide
 
@@ -80,5 +90,6 @@ The brand may live in the premium home-fragrance and lifestyle space, but it mus
 - [`product/summer-collection.md`](./product/summer-collection.md) — Summer Collection products (documented, not yet launched)
 - [`product/FALL-IMAGE-GENERATION-PROMPTS.md`](./product/FALL-IMAGE-GENERATION-PROMPTS.md) and [`product/SUMMER-IMAGE-GENERATION-PROMPTS.md`](./product/SUMMER-IMAGE-GENERATION-PROMPTS.md) — prompts used to create the photography
 - [`product/images/`](./product/images/) — product and campaign photography, with a file guide and naming rules
+- [`policies/`](./policies/) — shipping, returns and refunds, privacy, and terms (draft templates, **pending confirmation**)
 
 Update these files first; the website and [`../AGENT.md`](../AGENT.md) should then be brought in line with them.

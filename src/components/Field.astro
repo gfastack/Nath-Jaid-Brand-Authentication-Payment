@@ -1,0 +1,63 @@
+---
+// A labelled form field with its error message, for the server-rendered account and admin forms.
+interface Props {
+  id: string;
+  name: string;
+  label: string;
+  type?: 'text' | 'email' | 'password' | 'number';
+  value?: string | number;
+  autocomplete?: string;
+  required?: boolean;
+  minlength?: number;
+  min?: number;
+  max?: number;
+  hint?: string;
+  error?: string;
+  autofocus?: boolean;
+  optional?: boolean;
+  requiredMessage?: string;
+}
+
+const {
+  id,
+  name,
+  label,
+  type = 'text',
+  value,
+  autocomplete,
+  required = false,
+  minlength,
+  min,
+  max,
+  hint,
+  error,
+  autofocus = false,
+  optional = false,
+  requiredMessage,
+} = Astro.props;
+
+const describedBy = [hint && `${id}-hint`, `${id}-error`].filter(Boolean).join(' ');
+---
+
+<div class="field">
+  <label for={id}>{label}{optional && <span class="optional"> (optional)</span>}</label>
+  {hint && <p id={`${id}-hint`} class="field-hint">{hint}</p>}
+  <input
+    id={id}
+    name={name}
+    type={type}
+    class="input"
+    value={value}
+    autocomplete={autocomplete}
+    required={required}
+    minlength={minlength}
+    min={min}
+    max={max}
+    inputmode={type === 'number' ? 'numeric' : undefined}
+    aria-invalid={error ? 'true' : undefined}
+    aria-describedby={describedBy}
+    autofocus={autofocus}
+    data-required-message={requiredMessage}
+  />
+  <p id={`${id}-error`} class="field-error" hidden={!error}>{error}</p>
+</div>

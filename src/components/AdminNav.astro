@@ -1,0 +1,59 @@
+---
+// Navigation inside /admin. The admin area is never linked from the storefront.
+const links = [
+  { label: 'Overview', href: '/admin' },
+  { label: 'Orders', href: '/admin/orders' },
+  { label: 'Inventory', href: '/admin/inventory' },
+];
+const path = Astro.url.pathname.replace(/\/$/, '') || '/';
+const isCurrent = (href: string) => (href === '/admin' ? path === href : path.startsWith(href));
+---
+
+<nav aria-label="Admin" class="admin-nav">
+  <p class="eyebrow">Admin</p>
+  <ul>
+    {
+      links.map((link) => (
+        <li>
+          <a href={link.href} aria-current={isCurrent(link.href) ? 'page' : undefined}>{link.label}</a>
+        </li>
+      ))
+    }
+  </ul>
+</nav>
+
+<style>
+  .admin-nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 2rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--color-rule);
+  }
+
+  ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.5rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    color: var(--color-evergreen);
+    font-size: var(--fs-small);
+    font-weight: 500;
+    text-decoration: none;
+  }
+
+  a:hover,
+  a[aria-current='page'] {
+    text-decoration: underline;
+    text-decoration-color: var(--color-warm-gold);
+    text-underline-offset: 0.35em;
+  }
+</style>

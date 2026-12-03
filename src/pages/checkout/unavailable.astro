@@ -1,0 +1,23 @@
+---
+// Shown while commerce keys are not configured (prerendered, so it always works).
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import TextLink from '../../components/TextLink.astro';
+import { company } from '../../data/company';
+import { accountCopy } from '../../data/order-status';
+---
+
+<BaseLayout title="Checkout unavailable" description="Online checkout is not available right now." noindex>
+  <section class="section page">
+    <div class="container page-narrow">
+      <header class="page-header">
+        <p class="eyebrow">Checkout</p>
+        <h1>{accountCopy.checkoutUnavailable}</h1>
+        <p class="muted">
+          Online orders aren't open just now. Your bag is saved on this device. To order in the meantime, write to{' '}
+          <a class="inline-link" href={`mailto:${company.email}`}>{company.email}</a>.
+        </p>
+      </header>
+      <TextLink href="/bag">Back to your bag</TextLink>
+    </div>
+  </section>
+</BaseLayout>

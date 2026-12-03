@@ -1,0 +1,90 @@
+---
+// Prerendered policy pages from brand/policies/.
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import Breadcrumb from '../../components/Breadcrumb.astro';
+import { policies, type Policy } from '../../data/policies';
+
+export function getStaticPaths() {
+  return policies.map((policy) => ({ params: { slug: policy.slug }, props: { policy } }));
+}
+
+interface Props {
+  policy: Policy;
+}
+
+const { policy } = Astro.props;
+const { Content } = policy;
+const updated = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(policy.updated));
+---
+
+<BaseLayout title={policy.title} description={policy.description}>
+  <section class="section page">
+    <div class="container">
+      <Breadcrumb items={[{ label: 'Home', href: '/' }, { label: policy.title }]} />
+      <article class="policy">
+        <header class="page-header">
+          <p class="eyebrow">Policies</p>
+          <h1>{policy.title}</h1>
+          <p class="muted updated">Last updated {updated}</p>
+        </header>
+        <div class="prose policy-body">
+          <Content />
+        </div>
+        <nav aria-label="Other policies" class="other">
+          <ul>
+            {
+              policies
+                .filter((p) => p.slug !== policy.slug)
+                .map((p) => (
+                  <li>
+                    <a class="text-link" href={`/policies/${p.slug}`}>{p.title}</a>
+                  </li>
+                ))
+            }
+          </ul>
+        </nav>
+      </article>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .policy {
+    display: grid;
+    gap: 2.5rem;
+    max-width: 44rem;
+    margin-top: clamp(1.5rem, 1rem + 2vw, 2.5rem);
+  }
+
+  .updated { font-size: var(--fs-small); }
+
+  .policy-body :global(h2) {
+    margin-top: 2rem;
+    font-size: var(--fs-h3);
+  }
+
+  .policy-body :global(ul) { padding-left: 1.25rem; }
+
+  .policy-body :global(blockquote) {
+    margin: 0;
+    padding: 1rem 1.25rem;
+    border-left: 2px solid var(--color-warm-gold);
+    background: var(--color-soft-ivory);
+    font-size: var(--fs-small);
+  }
+
+  .policy-body :global(a) {
+    color: var(--color-evergreen);
+    text-decoration-color: var(--color-warm-gold);
+    text-underline-offset: 0.2em;
+  }
+
+  .other ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 2rem;
+    padding: 1.5rem 0 0;
+    border-top: 1px solid var(--color-rule);
+    list-style: none;
+  }
+</style>
